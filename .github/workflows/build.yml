@@ -1,0 +1,53 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    permissions:
+      contents: write  # to publish a release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test
+        run: tests/run.sh
+
+      - name: Build the app
+        run: scripts/build.sh
+
+      - name: Check that it starts
+        run: |
+          build/DisplayOff.app/Contents/MacOS/DisplayOff & pid=$!
+          sleep 5
+          kill -0 "$pid"
+          kill "$pid"
+
+      - name: Build the disk image
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet dmgbuild
+          PATH="$RUNNER_TEMP/venv/bin:$PATH" scripts/make-dmg.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DisplayOff
+          path: build/DisplayOff.dmg
+
+      # A tag such as v1.5 publishes a release with the disk image attached.
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)"
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" build/DisplayOff.dmg --title "DisplayOff $version" --generate-notes
