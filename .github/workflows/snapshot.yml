@@ -1,0 +1,26 @@
+name: Snapshot
+on:
+  push:
+    branches: [snapshot]
+permissions:
+  contents: read
+jobs:
+  brew:
+    runs-on: macos-15
+    steps:
+      - name: The commands from the README
+        run: |
+          set -x
+          brew update --quiet || true
+          brew tap rostyslavmelnyk33/displayoff https://github.com/rostyslavmelnyk33/DisplayOff
+          brew install --cask rostyslavmelnyk33/displayoff/displayoff
+          codesign -v /Applications/DisplayOff.app && echo SIGNATURE_OK
+          brew outdated --cask
+          brew uninstall --cask displayoff
+          test ! -e /Applications/DisplayOff.app && echo REMOVED
+          brew style rostyslavmelnyk33/displayoff/displayoff && echo STYLE_OK
+      - uses: actions/checkout@v4
+      - name: Cask update
+        run: |
+          curl -sSfLo /tmp/d.dmg https://github.com/rostyslavmelnyk33/DisplayOff/releases/download/v1.5/DisplayOff.dmg
+          scripts/update-cask.sh 1.5 /tmp/d.dmg && git diff --exit-code && echo CASK_MATCHES_RELEASE
