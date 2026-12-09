@@ -13,6 +13,8 @@ and lets you arrange your displays without opening System Settings.
 <a href="LICENSE"><img src="https://img.shields.io/github/license/rostyslavmelnyk33/DisplayOff?color=665EFF" alt="License"></a>
 </p>
 
+<p align="center"><img src="docs/menu.png" width="280" alt="The DisplayOff menu: a switch for each display and tiles for arranging them"></p>
+
 ## What it does
 
 - **Turns any display off with a switch.** The lid stays open, so you keep the built-in keyboard and trackpad.
