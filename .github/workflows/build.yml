@@ -42,12 +42,16 @@ jobs:
           name: DisplayOff
           path: build/DisplayOff.dmg
 
-      # A tag such as v1.5 publishes a release with the disk image attached.
-      - name: Publish the release
+      # Publishing a release with a new tag such as v1.5 (or pushing the tag) starts this
+      # workflow, which then attaches the disk image to the release.
+      - name: Attach the disk image to the release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)"
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
-          gh release create "$GITHUB_REF_NAME" build/DisplayOff.dmg --title "DisplayOff $version" --generate-notes
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+              gh release create "$GITHUB_REF_NAME" --title "DisplayOff $version" --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" build/DisplayOff.dmg --clobber
