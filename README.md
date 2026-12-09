@@ -37,7 +37,16 @@ Free, no account, no tracking, no network access.
 2. Open DisplayOff. macOS will block it the first time, because the app isn't notarized by Apple (that needs a paid developer account).
 3. Go to **System Settings → Privacy & Security**, scroll down to **Security** and click **Open Anyway**. You only need to do this once.
 
-**With Terminal**
+**With Homebrew**
+
+```sh
+brew tap rostyslavmelnyk33/displayoff https://github.com/rostyslavmelnyk33/DisplayOff
+brew install --cask rostyslavmelnyk33/displayoff/displayoff
+```
+
+Then open DisplayOff and allow it once, as in steps 2 and 3 above. `brew upgrade` installs new versions.
+
+**With a script**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/rostyslavmelnyk33/DisplayOff/main/install.sh | bash
@@ -72,7 +81,7 @@ The app is about a thousand lines of Objective-C with no dependencies. The logic
 
 ## Uninstall
 
-Turn off **Launch at Login** (under the arrow in the menu), quit the app and move it to the Trash.
+Turn off **Launch at Login** (under the arrow in the menu), quit the app and move it to the Trash. If you used Homebrew, run `brew uninstall --cask displayoff` instead of moving it to the Trash.
 
 ## Thanks
 
