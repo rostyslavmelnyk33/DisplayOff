@@ -21,6 +21,7 @@ and lets you arrange your displays without opening System Settings.
 - **Turns it back on by itself** a few seconds after the last external monitor is unplugged. The last working screen can't be turned off.
 - **Gives the screen back when you close the lid**, so it lights up wherever you open the lid next, even after you unplug the monitor and walk away.
 - **Arranges displays right in the menu.** Click the arrow, then drag a tile to where the screen is on your desk. Hold <kbd>⌥</kbd> or <kbd>⌘</kbd> to snap edges and centers into perfect alignment.
+- **Touch Bar button.** Under the arrow, **Touch Bar Button** adds a Quick Action that turns the built-in screen on or off. Tap it in the Touch Bar, or give it a key combination.
 - **Launches at login** if you want it to.
 
 Free, no account, no tracking, no network access.
@@ -65,6 +66,25 @@ open build/DisplayOff.app
 ```
 
 The app has no window. Look for the laptop icon in the menu bar.
+
+## Touch Bar and keyboard shortcut
+
+1. Open the menu, click the arrow, then **Touch Bar Button**. This adds a Quick Action called *Toggle Built-in Display*.
+2. In **System Settings → Keyboard → Touch Bar Settings**, click **Customize Control Strip** and drag the **Quick Actions** button into the Touch Bar.
+3. Tap **Quick Actions**, then **Toggle Built-in Display**.
+
+If it isn't listed, turn it on in **Privacy & Security → Extensions → Touch Bar**. To use a key combination instead, set one in **Keyboard Shortcuts → Services → General**.
+
+## Commands
+
+DisplayOff also takes commands as links, so Shortcuts, Raycast, Alfred or a script can use it:
+
+```sh
+open -g displayoff://toggle   # built-in screen on or off
+open -g displayoff://on
+open -g displayoff://off
+open -g displayoff://all-on   # every display on
+```
 
 ## If the screen stays black
 
