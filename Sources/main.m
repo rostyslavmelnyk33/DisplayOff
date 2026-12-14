@@ -440,6 +440,46 @@ static const CGFloat kRowW = 280;
 
 @end
 
+// A row with an icon and a title that does something when clicked.
+@interface ActionRow : HoverRow
+@property (nonatomic, copy) void (^onClick)(void);
+- (instancetype)initWithSymbols:(NSArray<NSString *> *)symbols title:(NSString *)title height:(CGFloat)height;
+@end
+
+@implementation ActionRow {
+    NSString *_name;
+}
+
+- (instancetype)initWithSymbols:(NSArray<NSString *> *)symbols title:(NSString *)title height:(CGFloat)h {
+    if (!(self = [super initWithHeight:h])) return nil;
+    _name = title;
+    NSImage *image = nil;
+    for (NSString *symbol in symbols)  // the first symbol this macOS has
+        if (!image) image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+    NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(14, (h - 22) / 2, 26, 22)];
+    icon.image = image;
+
+    NSTextField *label = [NSTextField labelWithString:title];
+    label.font = [NSFont menuFontOfSize:0];
+    label.lineBreakMode = NSLineBreakByTruncatingTail;
+    label.autoresizingMask = NSViewWidthSizable;
+    label.frame = NSMakeRect(48, (h - 17) / 2, kRowW - 48 - 40, 17);
+
+    NSImageView *arrow = [[NSImageView alloc] initWithFrame:NSMakeRect(kRowW - 30, (h - 12) / 2, 12, 12)];
+    arrow.image = [NSImage imageWithSystemSymbolName:@"chevron.right" accessibilityDescription:nil];
+    arrow.contentTintColor = NSColor.tertiaryLabelColor;
+    arrow.autoresizingMask = NSViewMinXMargin;
+
+    for (NSView *v in @[icon, label, arrow]) [self addSubview:v];
+    return self;
+}
+
+- (void)activate { if (_onClick) _onClick(); }
+- (NSAccessibilityRole)accessibilityRole { return NSAccessibilityButtonRole; }
+- (NSString *)accessibilityLabel { return _name; }
+
+@end
+
 // MARK: - Arranging displays
 
 static NSString *displayName(CGDirectDisplayID d) {
@@ -809,6 +849,117 @@ static const CGFloat kArrangeH = 172, kHintH = 18;
 
 @end
 
+// MARK: - Touch Bar button
+
+static NSString *const kQuickActionName = @"Toggle Built-in Display";
+
+// A Quick Action is an Automator workflow in ~/Library/Services. macOS offers it in the
+// Touch Bar's Quick Actions, in the Services menu and in keyboard shortcuts. This one runs
+// `open -g displayoff://toggle`, which the app handles in -runCommand:.
+static NSURL *quickActionURL(void) {
+    NSURL *library = [NSFileManager.defaultManager URLsForDirectory:NSLibraryDirectory
+                                                          inDomains:NSUserDomainMask].firstObject;
+    NSString *name = [kQuickActionName stringByAppendingString:@".workflow"];
+    return [[library URLByAppendingPathComponent:@"Services" isDirectory:YES] URLByAppendingPathComponent:name
+                                                                                              isDirectory:YES];
+}
+
+// One "Run Shell Script" step. Its details are read from the action that this macOS has.
+static NSDictionary *shellScriptStep(NSString *command) {
+    NSString *bundle = @"/System/Library/Automator/Run Shell Script.action";
+    NSDictionary *info =
+        [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Contents/Info.plist"]] ?: @{};
+    NSDictionary *strings = @{@"Container": @"List", @"Types": @[@"com.apple.cocoa.string"]};
+    NSMutableDictionary *accepts = [(info[@"AMAccepts"] ?: strings) mutableCopy];
+    accepts[@"Optional"] = @YES;
+    NSString *version = info[@"CFBundleShortVersionString"] ?: info[@"CFBundleVersion"] ?: @"2.0.3";
+    id category = info[@"AMCategory"];
+    NSDictionary *parameters = @{
+        @"COMMAND_STRING": command,
+        @"CheckedForUserDefaultShell": @YES,
+        @"inputMethod": @0,
+        @"shell": @"/bin/zsh",
+        @"source": @"",
+    };
+    NSMutableDictionary *properties = [NSMutableDictionary dictionary];
+    for (NSString *key in parameters) properties[key] = @{};
+    return @{
+        @"action": @{
+            @"AMAccepts": accepts,
+            @"AMActionVersion": version,
+            @"AMApplication": info[@"AMApplication"] ?: @[@"Automator"],
+            @"AMParameterProperties": properties,
+            @"AMProvides": info[@"AMProvides"] ?: strings,
+            @"ActionBundlePath": bundle,
+            @"ActionName": @"Run Shell Script",
+            @"ActionParameters": parameters,
+            @"BundleIdentifier": info[@"CFBundleIdentifier"] ?: @"com.apple.RunShellScript",
+            @"CFBundleVersion": info[@"CFBundleVersion"] ?: version,
+            @"CanShowSelectedItemsWhenRun": @NO,
+            @"CanShowWhenRun": @YES,
+            @"Category": [category isKindOfClass:NSArray.class] ? category
+                         : category                            ? @[category]
+                                                               : @[@"AMCategoryUtilities"],
+            @"Class Name": info[@"NSPrincipalClass"] ?: @"RunShellScriptAction",
+            @"InputUUID": NSUUID.UUID.UUIDString,
+            @"OutputUUID": NSUUID.UUID.UUIDString,
+            @"UUID": NSUUID.UUID.UUIDString,
+            @"UnlocalizedApplications": @[@"Automator"],
+            @"arguments": @{},
+            @"isViewVisible": @1,
+            @"location": @"300.000000:250.000000",
+            @"nibPath": [bundle stringByAppendingPathComponent:@"Contents/Resources/Base.lproj/main.nib"],
+        },
+        @"isViewVisible": @1,
+    };
+}
+
+// Writes the Quick Action (replacing an older copy) and tells macOS about it.
+static NSError *installQuickAction(void) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *workflow = quickActionURL(), *contents = [workflow URLByAppendingPathComponent:@"Contents"];
+    NSDictionary *automator =
+        [NSDictionary dictionaryWithContentsOfFile:@"/System/Applications/Automator.app/Contents/Info.plist"] ?: @{};
+    NSDictionary *document = @{
+        @"AMApplicationBuild": automator[@"CFBundleVersion"] ?: @"523",
+        @"AMApplicationVersion": automator[@"CFBundleShortVersionString"] ?: @"2.10",
+        @"AMDocumentVersion": @"2",
+        @"actions": @[shellScriptStep(@"open -g \"displayoff://toggle\"")],
+        @"connectors": @{},
+        @"workflowMetaData": @{
+            @"applicationBundleIDsByPath": @{},
+            @"applicationPaths": @[],
+            @"inputTypeIdentifier": @"com.apple.Automator.nothing",
+            @"outputTypeIdentifier": @"com.apple.Automator.nothing",
+            @"presentationMode": @15,
+            @"processesInput": @NO,
+            @"serviceInputTypeIdentifier": @"com.apple.Automator.nothing",
+            @"serviceOutputTypeIdentifier": @"com.apple.Automator.nothing",
+            @"serviceProcessesInput": @NO,
+            @"useAutomaticInputType": @NO,
+            @"workflowTypeIdentifier": @"com.apple.Automator.servicesMenu",
+        },
+    };
+    NSDictionary *service = @{
+        @"NSServices": @[@{@"NSMenuItem": @{@"default": kQuickActionName}, @"NSMessage": @"runWorkflowAsService"}],
+    };
+    NSError *error = nil;
+    [files removeItemAtURL:workflow error:nil];
+    if (![files createDirectoryAtURL:contents withIntermediateDirectories:YES attributes:nil error:&error] ||
+        ![service writeToURL:[contents URLByAppendingPathComponent:@"Info.plist"] error:&error] ||
+        ![document writeToURL:[contents URLByAppendingPathComponent:@"document.wflow"] error:&error]) {
+        DO_LOG("could not add the Quick Action: %{public}s", error.localizedDescription.UTF8String);
+        return error;
+    }
+    NSTask *refresh = [NSTask launchedTaskWithExecutableURL:[NSURL fileURLWithPath:@"/System/Library/CoreServices/pbs"]
+                                                  arguments:@[@"-update"]
+                                                      error:nil
+                                         terminationHandler:nil];
+    [refresh waitUntilExit];
+    DO_LOG("added the Quick Action at %{public}s", workflow.path.UTF8String);
+    return nil;
+}
+
 // MARK: - App
 
 @interface App : NSObject <NSApplicationDelegate, NSMenuDelegate>
@@ -821,7 +972,8 @@ static const CGFloat kArrangeH = 172, kHintH = 18;
     NSTask *_guard;
     id _activity;
 
-    BOOL _menuOpen, _expanded;
+    BOOL _menuOpen, _expanded, _launched;
+    NSMutableArray<NSString *> *_early;  // commands that arrived before the app was ready
     ChevronRow *_chevron;
     NSMenuItem *_chevronItem;
     ArrangeView *_arrange;
@@ -881,6 +1033,24 @@ static void powerMessage(void *app, io_service_t service, natural_t type, void *
     }
 }
 
+// Commands come as links, for example from the Touch Bar button: open -g displayoff://toggle
+- (void)applicationWillFinishLaunching:(NSNotification *)n {
+    _early = [NSMutableArray array];
+    [NSAppleEventManager.sharedAppleEventManager setEventHandler:self
+                                                     andSelector:@selector(openLink:reply:)
+                                                   forEventClass:kInternetEventClass
+                                                      andEventID:kAEGetURL];
+}
+
+- (void)openLink:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
+    NSURL *link = [NSURL URLWithString:[event paramDescriptorForKeyword:keyDirectObject].stringValue ?: @""];
+    NSString *command = link.host ?: [link.resourceSpecifier stringByTrimmingCharactersInSet:
+                                          [NSCharacterSet characterSetWithCharactersInString:@"/"]];
+    command = command.lowercaseString ?: @"";
+    if (_launched) [self runCommand:command];
+    else [_early addObject:command];
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     _loginQueue = dispatch_queue_create("local.displayoff.login", DISPATCH_QUEUE_SERIAL);
@@ -903,6 +1073,9 @@ static void powerMessage(void *app, io_service_t service, natural_t type, void *
     load();
     [self stateChanged];
     [self watchLid];
+    _launched = YES;
+    for (NSString *command in _early) [self runCommand:command];
+    [_early removeAllObjects];
     if (!configureEnabled)
         [self alert:@"This version of macOS can't turn displays off"
                info:@"The system function ConfigureDisplayEnabled was not found."
@@ -1058,7 +1231,11 @@ static void powerMessage(void *app, io_service_t service, natural_t type, void *
     _loginRow = [[RowView alloc] initWithSymbol:@"power" title:@"Launch at Login" height:30];
     [_loginRow setOn:_loginWanted ? _loginWanted.boolValue : self.launchesAtLogin subtitle:nil animated:NO];
     _loginRow.onToggle = ^(BOOL on) { [weak switchLogin:on]; };
-    _extras = @[[self itemWith:_arrange], [self itemWith:_loginRow]];
+    ActionRow *touchBar = [[ActionRow alloc] initWithSymbols:@[@"touchbar", @"hand.tap"]
+                                                      title:@"Touch Bar Button"
+                                                     height:30];
+    touchBar.onClick = ^{ [weak setUpTouchBar]; };
+    _extras = @[[self itemWith:_arrange], [self itemWith:touchBar], [self itemWith:_loginRow]];
     if (_expanded) [self showExtras];
 
     [menu addItem:NSMenuItem.separatorItem];
@@ -1172,6 +1349,69 @@ static void powerMessage(void *app, io_service_t service, natural_t type, void *
         [self alert:@"macOS rejected the change" info:[NSString stringWithFormat:@"Error code: %d", err] then:nil];
 }
 
+// toggle, on and off act on the built-in display; all-on turns every display on.
+- (void)runCommand:(NSString *)command {
+    DO_LOG("command: %{public}s", command.UTF8String);
+    if ([command isEqual:@"all-on"]) {
+        NSMutableArray<NSNumber *> *ids = [NSMutableArray array];
+        for (int i = 0; i < offCount; i++) [ids addObject:@(off[i].id)];
+        for (NSNumber *d in ids) [self applyDisplay:d.unsignedIntValue name:displayName(d.unsignedIntValue) on:YES];
+        return;
+    }
+    CGDirectDisplayID builtin = 0;
+    BOOL isOff = NO;
+    for (int i = 0; i < offCount && !builtin; i++)
+        if (off[i].builtin) builtin = off[i].id, isOff = YES;
+    CGDirectDisplayID ids[MAX_DISPLAYS];
+    int n = realDisplays(ids);
+    for (int i = 0; i < n && !builtin; i++)
+        if (CGDisplayIsBuiltin(ids[i])) builtin = ids[i];
+
+    BOOL on;
+    if ([command isEqual:@"toggle"]) on = isOff;
+    else if ([command isEqual:@"on"]) on = YES;
+    else if ([command isEqual:@"off"]) on = NO;
+    else {
+        DO_LOG("unknown command");
+        NSBeep();
+        return;
+    }
+    if (!builtin) {
+        DO_LOG("no built-in display to switch (is the lid closed?)");
+        NSBeep();
+        return;
+    }
+    if (on == !isOff) return;  // already like that
+    if (!on && usableExcept(builtin) == 0) {
+        DO_LOG("the built-in display is the only screen, leaving it on");
+        NSBeep();
+        return;
+    }
+    [self applyDisplay:builtin name:displayName(builtin) on:on];
+}
+
+- (void)setUpTouchBar {
+    NSError *error = installQuickAction();
+    if (error) {
+        [self alert:@"Couldn't add the Touch Bar button" info:error.localizedDescription then:nil];
+        return;
+    }
+    NSString *steps = [NSString stringWithFormat:
+        @"It is a Quick Action called \u201c%@\u201d. To put it on the Touch Bar:\n\n"
+         "1. In Keyboard settings, which open now, click Touch Bar Settings, then Customize Control Strip.\n"
+         "2. Drag the Quick Actions button into the Touch Bar.\n"
+         "3. Tap Quick Actions, then %@.\n\n"
+         "If it isn't listed, turn it on in Privacy & Security \u203a Extensions \u203a Touch Bar. "
+         "You can also give it a key combination in Keyboard Shortcuts \u203a Services \u203a General.",
+        kQuickActionName, kQuickActionName];
+    [self alert:@"The Touch Bar button is ready"
+           info:steps
+           then:^{
+               [NSWorkspace.sharedWorkspace
+                   openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.Keyboard-Settings.extension"]];
+           }];
+}
+
 // Only the last click counts: each new click makes the earlier ones void.
 - (void)switchLogin:(BOOL)on {
     NSInteger ticket = ++_loginTicket;
@@ -1204,6 +1444,7 @@ int main(int argc, const char *argv[]) {
     @autoreleasepool {
         loadPrivateFunction();
         if (argc == 3 && strcmp(argv[1], "--guard") == 0) return runGuard(atoi(argv[2]));
+        if (argc == 2 && strcmp(argv[1], "--install-quick-action") == 0) return installQuickAction() ? 1 : 0;
         static App *delegate;
         delegate = [App new];
         NSApplication.sharedApplication.delegate = delegate;

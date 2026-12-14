@@ -1,0 +1,31 @@
+name: Snapshot
+on:
+  push:
+    branches: [snapshot]
+permissions:
+  contents: read
+jobs:
+  quick-action:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/build.sh 2>&1 | tee build.log; grep -c "warning:" build.log || true
+      - name: Commands and the Quick Action
+        run: |
+          set -x
+          cp -R build/DisplayOff.app /Applications/
+          /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/DisplayOff.app
+          open -g "displayoff://toggle"; sleep 5
+          pgrep -lf DisplayOff || echo "NOT RUNNING"
+          /Applications/DisplayOff.app/Contents/MacOS/DisplayOff --install-quick-action; echo "install exit $?"
+          find ~/Library/Services -maxdepth 3
+          plutil -lint ~/Library/Services/*.workflow/Contents/*
+          automator -v ~/Library/Services/"Toggle Built-in Display.workflow"; echo "automator exit $?"
+          sleep 3
+          open -g "displayoff://all-on"; open -g "displayoff://nonsense"; sleep 3
+          log show --last 10m --predicate 'subsystem == "local.displayoff"' --style compact
+          plutil -p "/System/Library/Automator/Run Shell Script.action/Contents/Info.plist" | head -70
+          plutil -p /System/Applications/Automator.app/Contents/Info.plist | grep -E "CFBundle(Short)?Version"
+          cp -R ~/Library/Services/"Toggle Built-in Display.workflow" out.workflow
+      - uses: actions/upload-artifact@v4
+        with: {name: quick-action, path: out.workflow}
