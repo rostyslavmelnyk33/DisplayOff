@@ -2,9 +2,25 @@
 #import <Cocoa/Cocoa.h>
 #import <QuartzCore/QuartzCore.h>
 #import <ServiceManagement/ServiceManagement.h>
+#import <IOKit/IOKitLib.h>
+#import <IOKit/IOMessage.h>
+#import <IOKit/pwr_mgt/IOPM.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <dlfcn.h>
+#import <os/log.h>
 #import <time.h>
 #import <unistd.h>
+
+// What the app does goes to the system log, for when something goes wrong:
+//   log show --last 2h --predicate 'subsystem == "local.displayoff"'
+static os_log_t displayLog(void) {
+    static os_log_t log;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ log = os_log_create("local.displayoff", "displays"); });
+    return log;
+}
+#define DO_LOG(...) os_log(displayLog(), __VA_ARGS__)
+
 #import "core.h"
 #import "arrange.h"
 
@@ -20,6 +36,19 @@ static void loadPrivateFunction(void) {
     if (configureEnabled) return;
     lib = dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", RTLD_NOW);
     if (lib) configureEnabled = (ConfigureEnabledFn)dlsym(lib, "SLSConfigureDisplayEnabled");
+}
+
+// MARK: - Lid
+
+static io_service_t powerRoot;  // IOPMrootDomain: knows whether the lid is closed
+static io_connect_t powerPort;  // answers macOS before sleep
+
+static BOOL lidSensorClosed(void) {
+    if (!powerRoot) return NO;
+    CFTypeRef value = IORegistryEntryCreateCFProperty(powerRoot, CFSTR("AppleClamshellState"), kCFAllocatorDefault, 0);
+    BOOL closed = value && CFGetTypeID(value) == CFBooleanGetTypeID() && CFBooleanGetValue(value);
+    if (value) CFRelease(value);
+    return closed;
 }
 
 // The list of turned-off displays is saved so it survives a crash.
@@ -783,6 +812,7 @@ static const CGFloat kArrangeH = 172, kHintH = 18;
 // MARK: - App
 
 @interface App : NSObject <NSApplicationDelegate, NSMenuDelegate>
+- (void)lidChanged:(BOOL)closed;
 @end
 
 @implementation App {
@@ -807,6 +837,50 @@ static const CGFloat kArrangeH = 172, kHintH = 18;
     NSInteger _counter;
 }
 
+// macOS reports lid changes and coming sleep through IOKit. Both callbacks run on the main queue.
+static void lidMessage(void *app, io_service_t service, natural_t type, void *argument) {
+    if (type == kIOPMMessageClamshellStateChange)
+        [(__bridge App *)app lidChanged:((uintptr_t)argument & kClamshellStateBit) != 0];
+}
+
+static void powerMessage(void *app, io_service_t service, natural_t type, void *argument) {
+    if (type == kIOMessageSystemWillSleep) {
+        // A closed lid without a monitor sends the Mac to sleep right away, sometimes before
+        // the lid message arrives. Hand the built-in screen back before letting it sleep.
+        [(__bridge App *)app lidChanged:lidSensorClosed()];
+        IOAllowPowerChange(powerPort, (long)argument);
+    } else if (type == kIOMessageCanSystemSleep) {
+        IOAllowPowerChange(powerPort, (long)argument);
+    }
+}
+
+- (void)watchLid {
+    powerRoot = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"));
+    if (powerRoot) {
+        IONotificationPortRef port = IONotificationPortCreate(kIOMainPortDefault);
+        IONotificationPortSetDispatchQueue(port, dispatch_get_main_queue());
+        io_object_t note;
+        IOServiceAddInterestNotification(port, powerRoot, kIOGeneralInterest, lidMessage, (__bridge void *)self, &note);
+    }
+    IONotificationPortRef sleepPort;
+    io_object_t sleepNote;
+    powerPort = IORegisterForSystemPower((__bridge void *)self, &sleepPort, powerMessage, &sleepNote);
+    if (powerPort) IONotificationPortSetDispatchQueue(sleepPort, dispatch_get_main_queue());
+    lidIsClosed = lidSensorClosed();
+    if (lidIsClosed && lidClosed(now())) [self stateChanged];
+}
+
+- (void)lidChanged:(BOOL)closed {
+    if (closed == lidIsClosed) return;
+    lidIsClosed = closed;
+    if (closed) {
+        if (lidClosed(now())) [self stateChanged];
+    } else {
+        lidOpened(now());
+        [self stateChanged];
+    }
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     _item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     _loginQueue = dispatch_queue_create("local.displayoff.login", DISPATCH_QUEUE_SERIAL);
@@ -828,6 +902,7 @@ static const CGFloat kArrangeH = 172, kHintH = 18;
                                              object:nil];
     load();
     [self stateChanged];
+    [self watchLid];
     if (!configureEnabled)
         [self alert:@"This version of macOS can't turn displays off"
                info:@"The system function ConfigureDisplayEnabled was not found."
@@ -876,7 +951,11 @@ static const CGFloat kArrangeH = 172, kHintH = 18;
 
 // A monitor needs time to wake up, so pause the check around sleep.
 - (void)willSleep:(NSNotification *)n { graceUntil = now() + 15; missingSince = -1; }
-- (void)didWake:(NSNotification *)n { graceUntil = now() + 5; missingSince = -1; }
+- (void)didWake:(NSNotification *)n {
+    graceUntil = now() + 5;
+    missingSince = -1;
+    [self lidChanged:lidSensorClosed()];
+}
 
 - (void)stateChanged {
     save();
@@ -886,14 +965,15 @@ static const CGFloat kArrangeH = 172, kHintH = 18;
     image.template = YES;
     _item.button.image = image;
 
-    if (offCount && !_timer) {
+    BOOL watching = offCount || reopenCount;
+    if (watching && !_timer) {
         // Without this, macOS may nap a background app and delay the timer.
         _activity = [NSProcessInfo.processInfo
             beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
                               reason:@"Watching for the external display"];
         _timer = [NSTimer timerWithTimeInterval:1 target:self selector:@selector(onTimer:) userInfo:nil repeats:YES];
         [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
-    } else if (!offCount && _timer) {
+    } else if (!watching && _timer) {
         [_timer invalidate];
         _timer = nil;
         [NSProcessInfo.processInfo endActivity:_activity];
@@ -903,6 +983,7 @@ static const CGFloat kArrangeH = 172, kHintH = 18;
 }
 
 - (void)onTimer:(NSTimer *)t {
+    [self lidChanged:lidSensorClosed()];  // in case a lid message was missed
     if (tick(now())) [self stateChanged];
     else [self refreshRows];
 }

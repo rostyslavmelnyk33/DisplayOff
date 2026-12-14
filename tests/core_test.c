@@ -9,6 +9,9 @@ static struct {
 } hw[100];
 static int failNext;
 static bool phantom = true;
+static bool absentFails;   // macOS refuses to change a display that is not there (lid closed)
+static bool phantomReal;   // the phantom display looks like a real one
+static int changes;        // how many display changes macOS applied
 static bool vis(int d) { return hw[d].plugged && hw[d].enabled; }
 CGError CGGetOnlineDisplayList(uint32_t m, CGDirectDisplayID *o, uint32_t *n) {
     *n = 0;
@@ -21,7 +24,7 @@ CGError CGGetOnlineDisplayList(uint32_t m, CGDirectDisplayID *o, uint32_t *n) {
 }
 int CGDisplayIsBuiltin(CGDirectDisplayID d) { return d == 1; }
 int CGDisplayIsActive(CGDirectDisplayID d) { return d == 99 || vis(d); }
-uint32_t CGDisplayVendorNumber(CGDirectDisplayID d) { return d == 99 ? 0x756E6B6E : d == 1 ? 0x610 : 0x30AE; }
+uint32_t CGDisplayVendorNumber(CGDirectDisplayID d) { return d == 99 ? (phantomReal ? 0x1234 : 0x756E6B6E) : d == 1 ? 0x610 : 0x30AE; }
 static int pid = -1;
 static bool pen;
 CGError CGBeginDisplayConfiguration(CGDisplayConfigRef *c) {
@@ -30,7 +33,7 @@ CGError CGBeginDisplayConfiguration(CGDisplayConfigRef *c) {
 }
 CGError CGCancelDisplayConfiguration(CGDisplayConfigRef c) { return 0; }
 static CGError conf(CGDisplayConfigRef c, CGDirectDisplayID d, bool e) {
-    if (hw[d].enabled == e)
+    if (hw[d].enabled == e || (absentFails && !hw[d].plugged))
         return 1001;
     pid = d;
     pen = e;
@@ -42,6 +45,7 @@ CGError CGCompleteDisplayConfiguration(CGDisplayConfigRef c, int o) {
         return 1014;
     }
     hw[pid].enabled = pen;
+    changes++;
     return 0;
 }
 static double t;
@@ -52,6 +56,11 @@ static void reset(void) {
     lastAction = -1000;
     missingSince = graceUntil = -1;
     failNext = 0;
+    absentFails = phantomReal = false;
+    changes = 0;
+    reopenCount = 0;
+    reopenUntil = lastRetry = -1;
+    lidIsClosed = false;
     t = 100;
     configureEnabled = conf;
 }
@@ -186,4 +195,103 @@ int main(void) {
     assert(!turnOn(1, t));
     assert(turnOff(2, "l", t) == 1004 && vis(2));
     puts("ok  external stays on until the built-in is back");
+    // The lid: closing it unplugs the built-in screen, opening it plugs it back in.
+    #define CLOSE_LID() (hw[1].plugged = 0, lidIsClosed = true, lidClosed(t))
+    #define OPEN_LID() (hw[1].plugged = 1, lidIsClosed = false, lidOpened(t))
+
+    // The reported case: lid closed at the desk, cable unplugged, lid opened elsewhere.
+    for (int variant = 0; variant < 4; variant++) {
+        reset();
+        absentFails = variant & 1;  // macOS may refuse the change while the lid is closed
+        phantomReal = variant & 2;  // and the phantom display may look real
+        assert(!turnOff(1, "b", t));
+        run(30);
+        CLOSE_LID();
+        run(5);
+        assert(vis(2));
+        hw[2].plugged = 0;  // cable out, the Mac sleeps
+        graceUntil = t + 15;
+        t += 3600;          // the clock stops during sleep, but tests can skip ahead
+        OPEN_LID();
+        graceUntil = t + 5;
+        double d = until(1, 40);
+        assert(vis(1));
+        run(40);
+        assert(offCount == 0 && reopenCount == 0);
+        printf("ok  lid closed, unplugged, opened elsewhere -> screen on after %.0f s (%s%s)\n", d,
+               absentFails ? "macOS refused while closed" : "turned on while closed",
+               phantomReal ? ", phantom looks real" : "");
+    }
+
+    reset();
+    assert(!turnOff(1, "b", t));
+    run(10);
+    CLOSE_LID();
+    run(10);
+    assert(vis(2) && offCount == 0);
+    OPEN_LID();
+    run(40);
+    assert(vis(1) && vis(2) && reopenCount == 0);
+    puts("ok  lid closed and opened at the desk -> both screens on");
+
+    reset();
+    assert(!turnOff(1, "b", t));
+    run(10);
+    absentFails = true;
+    CLOSE_LID();
+    run(10);
+    OPEN_LID();
+    until(1, 40);
+    assert(reopenCount == 1);     // the app has not seen it come back yet
+    assert(!turnOff(1, "b", t));  // and the user turns it off again right away
+    run(40);
+    assert(!vis(1) && offCount == 1);
+    puts("ok  turned off again right after opening -> stays off");
+
+    reset();
+    assert(!turnOff(1, "b", t));
+    run(10);
+    absentFails = true;
+    CLOSE_LID();
+    run(10);
+    hw[1].plugged = 0;  // the screen never comes back
+    lidIsClosed = false;
+    lidOpened(t);
+    run(60);
+    assert(reopenCount == 0);
+    int before = changes;
+    run(60);
+    assert(changes == before);
+    puts("ok  screen never comes back -> gives up after 30 s, no endless retries");
+
+    reset();
+    assert(!turnOff(1, "b", t));
+    run(10);
+    absentFails = true;
+    CLOSE_LID();
+    run(10);
+    hw[1].plugged = 1;  // lid opened, but the event was missed
+    lidIsClosed = false;
+    assert(until(1, 40) < 40);
+    puts("ok  lid-open event missed -> still turned on");
+
+    reset();
+    assert(!turnOff(1, "b", t));
+    run(10);
+    CLOSE_LID();
+    before = changes;
+    CLOSE_LID();
+    run(20);
+    assert(changes == before);
+    OPEN_LID();
+    run(20);
+    assert(changes == before && vis(1));
+    puts("ok  no needless display changes when the screen comes back by itself");
+
+    reset();
+    assert(!turnOff(2, "l", t));
+    run(10);
+    CLOSE_LID();
+    assert(offCount == 1 && !vis(2));
+    puts("ok  closing the lid leaves a turned-off external alone");
 }

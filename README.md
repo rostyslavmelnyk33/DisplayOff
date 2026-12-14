@@ -19,6 +19,7 @@ and lets you arrange your displays without opening System Settings.
 
 - **Turns any display off with a switch.** The lid stays open, so you keep the built-in keyboard and trackpad.
 - **Turns it back on by itself** a few seconds after the last external monitor is unplugged. The last working screen can't be turned off.
+- **Gives the screen back when you close the lid**, so it lights up wherever you open the lid next, even after you unplug the monitor and walk away.
 - **Arranges displays right in the menu.** Click the arrow, then drag a tile to where the screen is on your desk. Hold <kbd>⌥</kbd> or <kbd>⌘</kbd> to snap edges and centers into perfect alignment.
 - **Launches at login** if you want it to.
 
@@ -72,6 +73,12 @@ The app checks every second that at least one screen works, and a separate guard
 1. Plug the external monitor back in and turn the built-in display on from the menu.
 2. Close the lid for a few seconds and open it again.
 3. Restart the Mac.
+
+The app records what it did in the system log. If the screen stayed black, run this in Terminal and include the output when you [open an issue](https://github.com/rostyslavmelnyk33/DisplayOff/issues):
+
+```sh
+log show --last 2h --predicate 'subsystem == "local.displayoff"'
+```
 
 ## How it works
 

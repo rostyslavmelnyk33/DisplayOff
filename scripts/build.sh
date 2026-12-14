@@ -10,7 +10,7 @@ cp Resources/Info.plist "$APP/Contents/"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 
 clang -O2 -Wall -fobjc-arc -arch arm64 -mmacosx-version-min=13.0 \
-    -framework Cocoa -framework QuartzCore -framework ServiceManagement \
+    -framework Cocoa -framework QuartzCore -framework ServiceManagement -framework IOKit \
     -o "$APP/Contents/MacOS/DisplayOff" Sources/main.m
 codesign --force --sign - "$APP"
 echo "Built $APP"
